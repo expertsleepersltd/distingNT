@@ -74,6 +74,22 @@ th.routingA {
 	width: 2em;
 	background-color: #c0c0c0;
 }
+th.routingName {
+	vertical-align: bottom;
+	font-weight: normal;
+}
+/* the vertical text is in a div, because a vertical table cell's padding widens its column */
+div.routingName {
+	display: inline-block;
+	writing-mode: vertical-rl;
+	transform: rotate(180deg);
+	white-space: nowrap;
+	padding-top: 5px;			/* before and after the text, as read */
+	padding-bottom: 5px;
+}
+th.routingNameBlank {
+	background-color: #fcfcfc;
+}
 td.routing {
 	text-align: center;
 }
@@ -132,6 +148,20 @@ table.setting_bits td {
 	font-size: 80%;
 	text-align: center;
 	padding: 0 2px;
+}
+input.busName {
+	width: 10em;
+}
+input.busNameDefault {
+	width: 10em;
+	color: #a0a0a0;
+}
+/* a disabled button is partly transparent, so it sits on this rather than the row's background */
+/* (giving the button itself a background colour loses its native appearance) */
+span.busNameReset {
+	display: inline-block;
+	background-color: #ffffff;
+	border-radius: 5px;
 }
 </style>
 
@@ -233,6 +263,7 @@ for ( let i=0; i<127; ++i ) {
 <button class="big" onclick="showSlotEditor()">Parameters</button>
 <button class="big" onclick="showRoutingAnalysis()">Overview</button>
 <button class="big" onclick="showPerfPage()">Performance Page</button>
+<button class="big" id='busNamesButton' onclick="showBusNames()" disabled>Bus Names</button>
 <button class="big" onclick="showSettings()">Settings</button>
 Module display mode:
 <button onclick="setDisplayMode(0)">Parameters</button>
@@ -393,6 +424,14 @@ for ( let i=0; i<kNumPerfPageItems; ++i ) {
 
 </div> <!--perfPage-->
 
+<div id=busNamesPage>
+
+<button id='busNamesResetAll' onclick='busNamesResetAll()' disabled>Reset all to default</button>
+<p>
+<div id='busNamesContent'></div>
+
+</div> <!--busNamesPage-->
+
 <div id=settingsPage>
 
 <button id='settings_commit' onclick='settingsCommit()' disabled>Commit to flash</button>
@@ -422,13 +461,16 @@ const modeSlotEditor = 0;
 const modeRoutingAnalysis = 1;
 const modePerfPage = 2;
 const modeSettings = 3;
+const modeBusNames = 4;
 var appMode = modeRoutingAnalysis;
 function showSlotEditor() {
 	appMode = modeSlotEditor;
 	document.getElementById( "routingAnalysis" ).style.display = "none";
+	requestBusNames();
 	changeSlot();
 	document.getElementById( "slotEditor" ).style.display = "inline";
 	document.getElementById( "perfPage" ).style.display = "none";
+	document.getElementById( "busNamesPage" ).style.display = "none";
 	document.getElementById( "settingsPage" ).style.display = "none";
 }
 function showRoutingAnalysis() {
@@ -437,6 +479,7 @@ function showRoutingAnalysis() {
 	requestRouting();
 	document.getElementById( "routingAnalysis" ).style.display = "inline";
 	document.getElementById( "perfPage" ).style.display = "none";
+	document.getElementById( "busNamesPage" ).style.display = "none";
 	document.getElementById( "settingsPage" ).style.display = "none";
 }
 function showPerfPage() {
@@ -445,19 +488,199 @@ function showPerfPage() {
 	requestRouting();
 	document.getElementById( "routingAnalysis" ).style.display = "none";
 	document.getElementById( "perfPage" ).style.display = "inline";
+	document.getElementById( "busNamesPage" ).style.display = "none";
 	document.getElementById( "settingsPage" ).style.display = "none";
+}
+function showBusNames() {
+	appMode = modeBusNames;
+	document.getElementById( "slotEditor" ).style.display = "none";
+	document.getElementById( "routingAnalysis" ).style.display = "none";
+	document.getElementById( "perfPage" ).style.display = "none";
+	document.getElementById( "busNamesPage" ).style.display = "inline";
+	document.getElementById( "settingsPage" ).style.display = "none";
+	document.getElementById( 'busNamesContent' ).innerHTML = "";
+	requestBusNames();
 }
 function showSettings() {
 	appMode = modeSettings;
 	document.getElementById( "slotEditor" ).style.display = "none";
 	document.getElementById( "routingAnalysis" ).style.display = "none";
 	document.getElementById( "perfPage" ).style.display = "none";
+	document.getElementById( "busNamesPage" ).style.display = "none";
 	document.getElementById( "settingsPage" ).style.display = "inline";
 	requestSettings();
 }
 document.getElementById( "slotEditor" ).style.display = "none";
 document.getElementById( "perfPage" ).style.display = "none";
+document.getElementById( "busNamesPage" ).style.display = "none";
 document.getElementById( "settingsPage" ).style.display = "none";
+
+// Bus names page, and the preset data messages (0x59 get, 0x5A set)
+
+const kPresetDataKindDirectory = 0;
+const kPresetDataKindBusNames = 1;
+const kPresetDataDirectoryVersion = 1;
+const kBusNamesVersion = 1;
+const kBusNameMaxLength = 11;
+var busNamesSupported = false;
+var busNames = [];			// from the module; empty until received, or if not supported
+
+function defaultBusName( b ) {
+	if ( b <= numInputBusses ) {
+		return "Input " + b;
+	}
+	b -= numInputBusses;
+	if ( b <= numOutputBusses ) {
+		return "Output " + b;
+	}
+	return "Aux " + ( b - numOutputBusses );
+}
+
+// the name of bus b (1-based), custom or default
+function busName( b ) {
+	return ( b <= busNames.length ) ? busNames[ b-1 ] : defaultBusName( b );
+}
+
+function requestPresetDataDirectory() {
+	sendSettingsSysEx( [ 0xF0, 0x00, 0x21, 0x27, 0x6D, sysExId, 0x59, kPresetDataKindDirectory, 0xF7 ], "preset data directory request" );
+}
+
+function requestBusNames() {
+	if ( busNamesSupported ) {
+		sendSettingsSysEx( [ 0xF0, 0x00, 0x21, 0x27, 0x6D, sysExId, 0x59, kPresetDataKindBusNames, 0xF7 ], "bus names request" );
+	}
+}
+
+// data starts with the kind and version
+function processPresetData( data ) {
+	let kind = data[0];
+	let version = data[1];
+	if ( ( kind == kPresetDataKindDirectory ) && ( version == kPresetDataDirectoryVersion ) ) {
+		let num = data[2];
+		let supported = false;
+		for ( let i=0; i<num; ++i ) {
+			if ( ( data[3+2*i] == kPresetDataKindBusNames ) && ( data[4+2*i] == kBusNamesVersion ) ) {
+				supported = true;
+			}
+		}
+		let first = supported && !busNamesSupported;
+		busNamesSupported = supported;
+		document.getElementById( 'busNamesButton' ).disabled = !supported;
+		if ( first ) {
+			requestBusNames();
+		}
+	} else if ( ( kind == kPresetDataKindBusNames ) && ( version == kBusNamesVersion ) ) {
+		processBusNames( data.slice( 2 ) );
+	}
+}
+
+function processBusNames( data ) {
+	let num = data[0];
+	let c = 1;
+	let names = [];
+	for ( let i=0; i<num; ++i ) {
+		let s;
+		[ s, c ] = settingsReadString( data, c );
+		names.push( s );
+	}
+	busNames = names;
+
+	if ( appMode == modeBusNames ) {
+		buildBusNamesPage();
+	}
+	updateMappingBusNames();
+	if ( ( appMode == modeRoutingAnalysis ) && ( slotCount > 0 ) && ( routingInfo.length >= slotCount ) ) {
+		buildRoutingInfo();
+	}
+}
+
+function buildBusNamesPage() {
+	let groups = [ [ "Inputs", 1, numInputBusses ], [ "Outputs", 1+numInputBusses, numOutputBusses ], [ "Aux", 1+numInputBusses+numOutputBusses, numAuxBusses ] ];
+	let str = "<table>";
+	str += "<tr><th>Bus</th><th>Default name</th><th>Name</th><th></th></tr>";
+	for ( let g of groups ) {
+		str += "<tr><th colspan=4>" + g[0] + "</th></tr>";
+		for ( let b=g[1]; b<g[1]+g[2]; ++b ) {
+			str += "<tr class=" + ((b&1)?"a":"b") + "><td>" + b + "</td><td>" + defaultBusName( b ) + "</td>";
+			str += "<td><input id=bus_n" + b + " type='text' maxlength=" + kBusNameMaxLength + " onchange='busNameChanged(" + b + ")' onfocus='this.className=\"busName\"' oninput='this.className=\"busName\"' onblur='busNameRestyle(" + b + ")' onkeydown='if ( event.key == \"Enter\" ) busNameRestyle(" + b + ")'></td>";
+			str += "<td><span class='busNameReset'><button id=bus_r" + b + " onclick='busNameReset(" + b + ")'>Reset</button></span></td></tr>";
+		}
+	}
+	str += "</table>";
+	document.getElementById( 'busNamesContent' ).innerHTML = str;
+	// set the values here, rather than escaping them in the HTML
+	let anyCustom = false;
+	for ( let b=1; b<=numInputBusses+numOutputBusses+numAuxBusses; ++b ) {
+		let e = document.getElementById( "bus_n" + b );
+		let n = busName( b );
+		e.value = n;
+		let custom = ( n != defaultBusName( b ) );
+		e.className = custom ? "busName" : "busNameDefault";
+		document.getElementById( "bus_r" + b ).disabled = !custom;
+		anyCustom = anyCustom || custom;
+	}
+	document.getElementById( 'busNamesResetAll' ).disabled = !anyCustom;
+}
+
+function sendBusName( b, s, readBack = true ) {
+	let arr = [ 0xF0, 0x00, 0x21, 0x27, 0x6D, sysExId, 0x5A, kPresetDataKindBusNames, kBusNamesVersion, b ];
+	for ( let i=0; i<s.length; ++i ) {
+		arr.push( s.charCodeAt( i ) );
+	}
+	arr.push( 0 );
+	arr.push( 0xF7 );
+	sendSettingsSysEx( arr, "bus name" );
+	if ( readBack ) {
+		// read it back, as the module tidies the name
+		requestBusNames();
+	}
+}
+
+function busNameChanged( b ) {
+	let s = document.getElementById( "bus_n" + b ).value;
+	// printable ASCII only
+	s = s.replace( /[^\x20-\x7e]/g, "" ).substring( 0, kBusNameMaxLength );
+	sendBusName( b, s );
+}
+
+// pale if the text box holds the default name (it shows the normal colour on focus, and while it's being edited)
+function busNameRestyle( b ) {
+	let e = document.getElementById( "bus_n" + b );
+	e.className = ( e.value != defaultBusName( b ) ) ? "busName" : "busNameDefault";
+}
+
+function busNamesResetAll() {
+	if ( !confirm( "Reset all bus names to their defaults?" ) ) {
+		return;
+	}
+	for ( let b=1; b<=busNames.length; ++b ) {
+		if ( busName( b ) != defaultBusName( b ) ) {
+			// a blank name restores the default
+			sendBusName( b, "", false );
+		}
+	}
+	requestBusNames();
+}
+
+function busNameReset( b ) {
+	// a blank name restores the default
+	sendBusName( b, "" );
+}
+
+// relabel the CV mapping bus menus, which are built with the parameter table
+function updateMappingBusNames() {
+	for ( let i=0; i<numParameters; ++i ) {
+		let e = document.getElementById( "p" + i + "_cv_input" );
+		if ( !e ) {
+			continue;
+		}
+		for ( let o of e.options ) {
+			if ( o.value > 0 ) {
+				o.text = busName( Number( o.value ) );
+			}
+		}
+	}
+}
 
 // Settings page
 
@@ -1431,7 +1654,31 @@ function buildRoutingInfo() {
 	}
 	heading += "</tr>";
 	let heading2 = "<tr class='routing'><th colspan=4 /><th colspan=" + numInputBusses + ">Inputs</th><th colspan=" + numOutputBusses + ">Outputs</th><th colspan=" + numAuxBusses + ">Aux</th></tr>";
+	// custom bus names only, as vertical text
+	let anyCustomNames = false;
+	let headingNames = "<tr class='routing'><th colspan=4 class='routingNameBlank' />";
+	for ( let i=0; i<numBusses; ++i ) {
+		let n = busName( 1 + i );
+		let custom = ( n != defaultBusName( 1 + i ) );
+		if ( custom ) {
+			anyCustomNames = true;
+			// the same background as the bus number below
+			let cl = "routingA";
+			if ( i < numInputBusses ) {
+				cl = "routingI";
+			} else if ( i < ( numInputBusses + numOutputBusses ) ) {
+				cl = "routingO";
+			}
+			headingNames += "<th class='" + cl + " routingName'><div class='routingName'>" + settingsEscape( n ) + "</div></th>";
+		} else {
+			headingNames += "<th class='routingNameBlank'></th>";
+		}
+	}
+	headingNames += "</tr>";
 	str += heading2;
+	if ( anyCustomNames ) {
+		str += headingNames;
+	}
 	str += heading;
 	let colours = [ "#ffffff", colour1, colour2, "#fcfcfc", darken( colour1 ), darken( colour2 ) ];
 	for ( let s=0; s<slotCount; ++s ) {
@@ -1824,14 +2071,8 @@ function tableRowForParameter( i ) {
 			}
 			str += "</select></td>";
 			str += "<td class='map_cv'><select id=p" + i + "_cv_input onchange='mapping_cv_input(" + i + ")'><option value=0>None</option>";
-			for ( let j=1; j<=12; ++j ) {
-				str += "<option value=" + j + ">Input " + j + "</option>";
-			}
-			for ( let j=1; j<=8; ++j ) {
-				str += "<option value=" + (12+j) + ">Output " + j + "</option>";
-			}
-			for ( let j=1; j<=44; ++j ) {
-				str += "<option value=" + (20+j) + ">Aux " + j + "</option>";
+			for ( let j=1; j<=numInputBusses+numOutputBusses+numAuxBusses; ++j ) {
+				str += "<option value=" + j + ">" + settingsEscape( busName( j ) ) + "</option>";
 			}
 			str += "</select></td>";
 			str += "<td class='map_cv'><input id=p" + i + "_cv_uni type='checkbox' class='param_c' onchange='mapping_cv_uni(" + i + ")'></td>";
@@ -2831,6 +3072,8 @@ function onMIDIMessage(message) {
 		processPathsQuery( data.slice( 7, -1 ) );
 	} else if ( data[6] == 0x57 ) {
 		processPerfPage( data.slice( 7, -1 ) );
+	} else if ( data[6] == 0x59 ) {
+		processPresetData( data.slice( 7, -1 ) );
 	} else if ( data[6] == 0x60 ) {
 		processSlotCount( data.slice( 7, -1 ) );
 	} else if ( data[6] == 0x61 ) {
@@ -2943,6 +3186,10 @@ function requestRouting() {
 	output.send( arr );
 	var dd = log( "sent slot count request to disting NT" );
 	dumpSysex( arr, "txSysex", dd+"\n" );
+
+	// after the slot count, which gives the bus counts that the default bus names need
+	requestPresetDataDirectory();
+	requestBusNames();
 }
 function sendMsg() {
 	var str = makeMsgSysEx();
